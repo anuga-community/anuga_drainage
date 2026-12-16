@@ -190,8 +190,14 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
     Link offsets follow ``[OPTIONS] LINK_OFFSETS``: with ``ELEVATION`` the
     ``.inp`` gives each conduit end as an absolute level, converted here to
     pipedream's height above the node invert (an omitted ``*`` offset, or one
-    below the invert, sits at the invert, as in SWMM). A file in US units, or a
-    conduit with more than one barrel, is refused rather than mis-read.
+    below the invert, sits at the invert, as in SWMM). A file in US units is
+    refused rather than mis-read.
+
+    A conduit with ``Barrels`` N > 1 (SWMM's identical pipes side by side)
+    becomes N identical, parallel superlinks between the same two
+    superjunctions, named ``<link>#1`` .. ``<link>#N`` (a one-barrel conduit
+    keeps its own name). A barrel count that is not a whole number >= 1 is
+    refused.
 
     Outfalls become **boundary** superjunctions (``bc=True``). ``internal_links``
     is a ``SuperLink()`` constructor kwarg (not a column), so pass it there.
@@ -239,7 +245,7 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
 
     xs = inp.xsections.set_index("link") if len(inp.xsections) else None
     rows = []
-    for i, (_, c) in enumerate(inp.conduits.iterrows()):
+    for _, c in inp.conduits.iterrows():
         link = c["name"]
         if xs is None or link not in xs.index:
             raise ValueError(f"conduit {link!r} has no [XSECTIONS] entry")
@@ -250,11 +256,12 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
         for end in ("from_node", "to_node"):
             if c[end] not in name_to_id:
                 raise ValueError(f"conduit {link!r}: node {c[end]!r} is not a junction/outfall")
-        barrels = _f(xs.loc[link, "barrels"], 1.0) or 1.0
-        if barrels != 1:
-            raise NotImplementedError(
-                f"conduit {link!r} has {barrels:g} barrels; pipedream models one barrel per "
-                f"link (split it into parallel conduits)")
+        barrels = _f(xs.loc[link, "barrels"], 1.0)
+        if np.isnan(barrels) or barrels == 0:
+            barrels = 1.0                       # omitted: SWMM's default of one barrel
+        if barrels < 1 or barrels != int(barrels):
+            raise ValueError(f"conduit {link!r}: Barrels must be a whole number >= 1, got {barrels:g}")
+        barrels = int(barrels)
         in_off, out_off = _f(c["in_offset"]), _f(c["out_offset"])
         if inp.link_offsets == "ELEVATION":
             # absolute levels -> height above each end's node invert; '*' reads as NaN -> invert
@@ -271,15 +278,16 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
                 _f(xs.loc[link, "geom3"]), _f(xs.loc[link, "geom4"]))
         except (ValueError, NotImplementedError) as e:
             raise type(e)(f"conduit {link!r}: {e}") from None
-        rows.append({
-            "name": link, "id": i,
-            "sj_0": name_to_id[c["from_node"]], "sj_1": name_to_id[c["to_node"]],
-            "in_offset": in_off, "out_offset": out_off,
-            "dx": _f(c["length"]), "n": _f(c["roughness"]),
-            "shape": SHAPE_MAP[shape_raw],
-            "g1": g1, "g2": g2, "g3": g3, "g4": g4,
-            "Q_0": _f(c["init_flow"]), "h_0": h_0,
-            "ctrl": False, "A_s": float(pit_area), "A_c": 0.0, "C": 0.0,
-        })
+        for b in range(barrels):
+            rows.append({
+                "name": link if barrels == 1 else f"{link}#{b + 1}", "id": len(rows),
+                "sj_0": name_to_id[c["from_node"]], "sj_1": name_to_id[c["to_node"]],
+                "in_offset": in_off, "out_offset": out_off,
+                "dx": _f(c["length"]), "n": _f(c["roughness"]),
+                "shape": SHAPE_MAP[shape_raw],
+                "g1": g1, "g2": g2, "g3": g3, "g4": g4,
+                "Q_0": _f(c["init_flow"]) / barrels, "h_0": h_0,
+                "ctrl": False, "A_s": float(pit_area), "A_c": 0.0, "C": 0.0,
+            })
     superlinks = pd.DataFrame(rows)
     return superjunctions, superlinks
