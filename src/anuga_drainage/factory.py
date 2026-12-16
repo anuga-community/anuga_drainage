@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .inp import read_inp, inp_to_pipedream
+from .inp import read_inp, inp_to_pipedream, check_si_units
 from .inlet_initialization import n_sided_inlet
 from .coupler import Coupler, SwmmBackend, PipedreamBackend
 from .hydrograph import HydrographLogger
@@ -146,6 +146,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     from .inlet_catalogue import resolve_inlet_spec
 
     inp = read_inp(inp_path)
+    check_si_units(inp, inp_path)   # both backends: ANUGA is in metres
     jnames = list(inp.junctions["name"])
     if not jnames:
         raise ValueError(f"{inp_path}: no [JUNCTIONS] to couple")
@@ -217,7 +218,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         handle = sim
     elif backend == "pipedream":
         from pipedream_solver.hydraulics import SuperLink
-        sj, sl = inp_to_pipedream(inp, manhole_area=float(footprint_areas[0]), pit_area=pit_area)
+        sj, sl = inp_to_pipedream(inp, manhole_area=footprint_areas, pit_area=pit_area)
         superlink = SuperLink(sl, sj, internal_links=internal_links,
                               **(superlink_kwargs or {}))
         n_j = len(jnames)

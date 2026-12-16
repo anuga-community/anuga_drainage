@@ -10,7 +10,7 @@ either the SWMM or the pipedream coupling backend (and both then model the
 Pure parsing/mapping — no ANUGA or pyswmm needed, so it is unit-testable
 standalone, like ``read_inp_coordinates``.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -48,6 +48,12 @@ SHAPE_MAP = {
     "ELLIPTICAL":    "elliptical",   # non-standard alias some tools emit
     "IRREGULAR":     "irregular",
 }
+
+# SWMM [OPTIONS] FLOW_UNITS. The metric ones (CMS, LPS, MLD) put every length in
+# metres; the US ones put every length in feet. ANUGA works in metres, so a US
+# file would be read as if its feet were metres -- refused, never guessed.
+SI_FLOW_UNITS = ("CMS", "LPS", "MLD")
+US_FLOW_UNITS = ("CFS", "GPM", "MGD")
 
 # Default Preissmann-slot width (ratio of diameter) for force mains — pipedream's
 # force_main g2, which has no SWMM geometry counterpart (SWMM Geom2 is roughness).
@@ -88,6 +94,34 @@ class InpNetwork:
     conduits: pd.DataFrame
     xsections: pd.DataFrame
     coordinates: pd.DataFrame
+    options: dict = field(default_factory=dict)   # [OPTIONS] key -> value (keys upper-case)
+
+    @property
+    def flow_units(self):
+        """``FLOW_UNITS`` from ``[OPTIONS]`` (upper-case), or ``None`` if absent."""
+        v = self.options.get("FLOW_UNITS")
+        return v.upper() if v else None
+
+    @property
+    def link_offsets(self):
+        """``LINK_OFFSETS`` from ``[OPTIONS]``: ``"DEPTH"`` (SWMM's default) or ``"ELEVATION"``."""
+        return (self.options.get("LINK_OFFSETS") or "DEPTH").upper()
+
+
+def check_si_units(inp, source="the .inp"):
+    """Raise ``ValueError`` if ``inp`` is in US units (feet), which ANUGA cannot use.
+
+    A file with no ``FLOW_UNITS`` is accepted as metric, as it always has been here
+    (note SWMM itself defaults to CFS in that case).
+    """
+    units = inp.flow_units
+    if units in US_FLOW_UNITS:
+        raise ValueError(
+            f"{source}: FLOW_UNITS {units} is a US unit, so its lengths and levels are in "
+            f"feet; ANUGA works in metres. Re-save the network in SI units "
+            f"({', '.join(SI_FLOW_UNITS)}).")
+    if units is not None and units not in SI_FLOW_UNITS:
+        raise ValueError(f"{source}: unknown FLOW_UNITS {units!r}")
 
 
 def _read_sections(inp_path):
@@ -118,12 +152,13 @@ def _section_df(rows, columns, numeric):
 def read_inp(inp_path):
     """Parse the network sections of a SWMM ``.inp`` into an :class:`InpNetwork`."""
     sec = _read_sections(inp_path)
+    options = {r[0].upper(): " ".join(r[1:]) for r in sec.get("OPTIONS", []) if r}
     return InpNetwork(**{
         attr: _section_df(sec.get(name, []), _SECTION_COLUMNS[name], _NUMERIC[name])
         for attr, name in [("junctions", "JUNCTIONS"), ("outfalls", "OUTFALLS"),
                            ("conduits", "CONDUITS"), ("xsections", "XSECTIONS"),
                            ("coordinates", "COORDINATES")]
-    })
+    }, options=options)
 
 
 def _f(x, default=0.0):
@@ -137,7 +172,9 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
     A ``.inp`` doesn't carry a few pipedream-only parameters, so these are
     sensible, overridable defaults:
 
-    - ``manhole_area`` — superjunction functional-storage surface area (curve ``c``);
+    - ``manhole_area`` — superjunction functional-storage surface area (curve ``c``):
+      a scalar, or one value per ``[JUNCTIONS]`` row (outfalls, which are held at a
+      fixed head, then take the mean);
     - ``pit_area``     — superlink internal-junction storage area ``A_s``;
     - ``h_0``          — initial depth where the ``.inp`` gives none.
 
@@ -150,19 +187,32 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
     pipe head exceeds the surface). Set ``cap_max_depth=True`` to honour the
     ``.inp`` MaxDepth (and accept the associated loss).
 
+    Link offsets follow ``[OPTIONS] LINK_OFFSETS``: with ``ELEVATION`` the
+    ``.inp`` gives each conduit end as an absolute level, converted here to
+    pipedream's height above the node invert (an omitted ``*`` offset, or one
+    below the invert, sits at the invert, as in SWMM). A file in US units, or a
+    conduit with more than one barrel, is refused rather than mis-read.
+
     Outfalls become **boundary** superjunctions (``bc=True``). ``internal_links``
     is a ``SuperLink()`` constructor kwarg (not a column), so pass it there.
     """
+    check_si_units(inp)
+    nj = len(inp.junctions)
+    if np.ndim(manhole_area) and np.size(manhole_area) != nj:
+        raise ValueError(f"manhole_area has {np.size(manhole_area)} values for {nj} junctions")
+    areas = np.broadcast_to(np.asarray(manhole_area, dtype=float), (nj,)) if nj else np.zeros(0)
+    outfall_area = float(areas.mean()) if nj else float(np.mean(manhole_area))
+
     # Node table: junctions first, then outfalls; each gets a sequential id.
-    nodes = []  # (name, z_inv, h_0, bc, max_depth)
+    nodes = []  # (name, z_inv, h_0, bc, max_depth, storage area)
     for _, r in inp.junctions.iterrows():
         d = _f(r["init_depth"], h_0) or h_0
         md = r["max_depth"]
         md = (float(md) if cap_max_depth and md and not np.isnan(md) and md > 0
               else np.inf)
-        nodes.append((r["name"], _f(r["elevation"]), d, False, md))
+        nodes.append((r["name"], _f(r["elevation"]), d, False, md, float(areas[len(nodes)])))
     for _, r in inp.outfalls.iterrows():
-        nodes.append((r["name"], _f(r["elevation"]), h_0, True, np.inf))
+        nodes.append((r["name"], _f(r["elevation"]), h_0, True, np.inf, outfall_area))
     name_to_id = {n[0]: i for i, n in enumerate(nodes)}
 
     coords = inp.coordinates.set_index("node") if len(inp.coordinates) else None
@@ -181,7 +231,7 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
         "storage": ["functional"] * len(nodes),
         "a": [0.0] * len(nodes),
         "b": [0.0] * len(nodes),
-        "c": [float(manhole_area)] * len(nodes),
+        "c": [n[5] for n in nodes],
         "max_depth": [n[4] for n in nodes],
         "map_x": [xy(n[0])[0] for n in nodes],
         "map_y": [xy(n[0])[1] for n in nodes],
@@ -200,6 +250,21 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
         for end in ("from_node", "to_node"):
             if c[end] not in name_to_id:
                 raise ValueError(f"conduit {link!r}: node {c[end]!r} is not a junction/outfall")
+        barrels = _f(xs.loc[link, "barrels"], 1.0) or 1.0
+        if barrels != 1:
+            raise NotImplementedError(
+                f"conduit {link!r} has {barrels:g} barrels; pipedream models one barrel per "
+                f"link (split it into parallel conduits)")
+        in_off, out_off = _f(c["in_offset"]), _f(c["out_offset"])
+        if inp.link_offsets == "ELEVATION":
+            # absolute levels -> height above each end's node invert; '*' reads as NaN -> invert
+            # (0.0 is a real level here, so test the raw value for '*', not _f's 0)
+            def _above(raw, node):
+                if raw is None or (isinstance(raw, float) and np.isnan(raw)):
+                    return 0.0
+                return max(0.0, float(raw) - nodes[name_to_id[node]][1])
+            in_off = _above(c["in_offset"], c["from_node"])
+            out_off = _above(c["out_offset"], c["to_node"])
         try:
             g1, g2, g3, g4 = _shape_geometry(
                 shape_raw, _f(xs.loc[link, "geom1"]), _f(xs.loc[link, "geom2"]),
@@ -209,7 +274,7 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
         rows.append({
             "name": link, "id": i,
             "sj_0": name_to_id[c["from_node"]], "sj_1": name_to_id[c["to_node"]],
-            "in_offset": _f(c["in_offset"]), "out_offset": _f(c["out_offset"]),
+            "in_offset": in_off, "out_offset": out_off,
             "dx": _f(c["length"]), "n": _f(c["roughness"]),
             "shape": SHAPE_MAP[shape_raw],
             "g1": g1, "g2": g2, "g3": g3, "g4": g4,
