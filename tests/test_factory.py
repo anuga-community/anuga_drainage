@@ -62,8 +62,12 @@ def test_pipedream_backend_tracks_outfall_volume(inp_path):
     sj, sl = inp_to_pipedream(inp)
     s = SuperLink(sl, sj, internal_links=4)
     njunc, noutfall = len(inp.junctions), len(inp.outfalls)
+    # Sub-stepped at 0.01 s, as couple_from_inp's pipedream_max_step does in a
+    # coupled run. Whole 1 s steps closed this budget only while pit_area was
+    # 1 m2, whose extra storage at every internal point cushioned them (and held
+    # back ~40% of the water from the outfall); see test_closed_conduits.py.
     be = PipedreamBackend(s, coupled_indices=range(njunc), H_bc=s._z_inv_j.copy(),
-                          outfall_indices=range(njunc, njunc + noutfall))
+                          outfall_indices=range(njunc, njunc + noutfall), max_step=0.01)
     v0 = be.pipe_volume()
     injected = 0.0
     for _ in range(60):

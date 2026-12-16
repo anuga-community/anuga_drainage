@@ -90,7 +90,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
                     manhole_area=1.0, n_sides=6, rotation=0.0, inlet_polygons=None,
                     inlet_specs=None, library=None, blockage=0.0,
                     time_average=1.0, clamp=True, cw=0.67, co=0.67,
-                    internal_links=20, pit_area=1.0, pipedream_max_step=None,
+                    internal_links=20, pit_area=1e-4, pipedream_max_step=None,
                     superlink_kwargs=None, log_hydrographs=False):
     """Build a ready :class:`~anuga_drainage.Coupler` from a SWMM ``.inp``.
 
