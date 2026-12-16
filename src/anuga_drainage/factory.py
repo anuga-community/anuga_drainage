@@ -86,6 +86,27 @@ def _polygon_perimeter(p):
     return float(np.sum(np.hypot(d[:, 0], d[:, 1])))
 
 
+def pipe_end_losses_for(solver, superlinks):
+    """Put the conduit end losses (``C_uk``/``C_dk``, head loss ``K V^2/2g``, as
+    :func:`inp_to_pipedream` writes them) in the form ``solver`` reads.
+
+    pipedream's numba solver (``pipedream_solver.nsuperlink``, what
+    ``pipedream_solver.hydraulics.SuperLink`` is when numba is installed) takes
+    them as they are. Its pure-Python solver (``pipedream_solver.superlink``)
+    reads ``C`` as a discharge coefficient, loss ``V^2/(2 g C^2)``, so there
+    ``C = 1/sqrt(K)`` (a very large ``C`` for ``K = 0``).
+    """
+    if not {"C_uk", "C_dk"} <= set(superlinks.columns):
+        return superlinks
+    if getattr(solver, "__module__", "") != "pipedream_solver.superlink":
+        return superlinks
+    sl = superlinks.copy()
+    for col in ("C_uk", "C_dk"):
+        k = np.asarray(sl[col], dtype=float)
+        sl[col] = np.where(k > 0, 1.0 / np.sqrt(np.maximum(k, 1e-300)), 1e6)
+    return sl
+
+
 def couple_from_inp(domain, inp_path, backend="swmm", *,
                     manhole_area=1.0, n_sides=6, rotation=0.0, inlet_polygons=None,
                     inlet_specs=None, library=None, blockage=0.0,
@@ -218,6 +239,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     elif backend == "pipedream":
         from pipedream_solver.hydraulics import SuperLink
         sj, sl = inp_to_pipedream(inp, manhole_area=float(footprint_areas[0]), pit_area=pit_area)
+        sl = pipe_end_losses_for(SuperLink, sl)
         superlink = SuperLink(sl, sj, internal_links=internal_links,
                               **(superlink_kwargs or {}))
         n_j = len(jnames)
