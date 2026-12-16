@@ -17,6 +17,7 @@ inp.junctions      # [JUNCTIONS]
 inp.outfalls       # [OUTFALLS]
 inp.conduits       # [CONDUITS]
 inp.xsections      # [XSECTIONS]
+inp.losses         # [LOSSES]
 inp.coordinates    # [COORDINATES]
 ```
 
@@ -31,6 +32,7 @@ inp.coordinates    # [COORDINATES]
 | `[OUTFALLS]` | boundary `superjunctions` (`bc=True`) |
 | `[CONDUITS]` | `superlinks` (`sj_0`/`sj_1`, `dx`, `n`) |
 | `[XSECTIONS]` | `superlinks` (`shape`, `g1`–`g4`) |
+| `[LOSSES]` | `superlinks` (`C_uk` = entry, `C_dk` = exit; 0 where absent) |
 | `[COORDINATES]` | ANUGA inlet locations |
 
 ```python
@@ -68,6 +70,18 @@ the superjunctions to **uncapped** (`max_depth=inf`, i.e. `cap_max_depth=False`)
 and leaves surcharge to the *coupling* to push back onto the 2D surface
 (`calculate_Q` reverses when the pipe head exceeds the surface). Set
 `cap_max_depth=True` to honour the `.inp` `MaxDepth` (and accept the loss).
+```
+
+```{admonition} Conduit end losses come from [LOSSES]
+:class: important
+Each conduit's entry and exit loss coefficients (head loss `K V²/2g` at that
+end) become `C_uk` / `C_dk`; a conduit with no `[LOSSES]` row gets 0, as in
+SWMM. Without those columns pipedream falls back to its own default, 2.23
+(`1/0.67²`), which its numba solver applies as 2.23 velocity heads lost at
+**both** ends of every conduit. pipedream's pure-Python solver reads `C` as a
+discharge coefficient instead; `couple_from_inp` converts the values for it
+(`pipe_end_losses_for`). `Kavg` and flap gates have no pipedream equivalent and
+are ignored with a warning.
 ```
 
 ```{admonition} Closed conduits surcharge cleanly
