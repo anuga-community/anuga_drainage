@@ -91,7 +91,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
                     inlet_specs=None, library=None, blockage=0.0,
                     time_average=1.0, clamp=True, cw=0.67, co=0.67,
                     internal_links=20, pit_area=1.0, pipedream_max_step=None,
-                    superlink_kwargs=None, log_hydrographs=False):
+                    superlink_kwargs=None, log_hydrographs=False, flap_gates=None):
     """Build a ready :class:`~anuga_drainage.Coupler` from a SWMM ``.inp``.
 
     Parameters
@@ -123,6 +123,10 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         (all) or a ``{junction_name: fraction}`` dict. Derates the spec's area and
         perimeter. Ignored for junctions without an ``inlet_specs`` entry.
     time_average, clamp, cw, co : forwarded to the ``Coupler``.
+    flap_gates : optional iterable of junction names with a flap gate (a
+        one-way outlet): the network may discharge onto the surface there, but
+        surface water never enters it, e.g. an outlet into a creek that rises
+        above it. Forwarded to the ``Coupler`` as ``outflow_only``.
     log_hydrographs : if True, attach a :class:`~anuga_drainage.HydrographLogger`
         that records a per-inlet hydrograph each step; access it via
         ``coupling.coupler.logger`` and dump CSVs with ``logger.write_csv(dir)``.
@@ -155,6 +159,11 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     unknown = set(inlet_polygons) - set(jnames)
     if unknown:
         raise ValueError(f"inlet_polygons names not in [JUNCTIONS]: {sorted(unknown)}")
+
+    flap_gates = set(flap_gates or ())
+    unknown = flap_gates - set(jnames)
+    if unknown:
+        raise ValueError(f"flap_gates names not in [JUNCTIONS]: {sorted(unknown)}")
 
     # Resolve any inlet_specs to derated InletSpecs keyed by junction name.
     inlet_specs = inlet_specs or {}
@@ -234,6 +243,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     coupler = Coupler(inlets=inlets, beds=beds, weir_lengths=hyd_weirs,
                       manhole_areas=hyd_areas, backend=be,
                       time_average=time_average, clamp=clamp, cw=cw, co=co,
-                      logger=logger)
+                      logger=logger,
+                      outflow_only=[name in flap_gates for name in jnames])
     return Coupling(coupler=coupler, inlets=dict(zip(jnames, inlets)),
                     backend=be, handle=handle, inp=inp, domain=domain)
