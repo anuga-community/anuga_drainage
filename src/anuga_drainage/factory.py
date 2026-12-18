@@ -91,7 +91,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
                     inlet_specs=None, library=None, blockage=0.0,
                     time_average=1.0, clamp=True, cw=0.67, co=0.67,
                     internal_links=20, pit_area=1.0, pipedream_max_step=None,
-                    superlink_kwargs=None, log_hydrographs=False):
+                    superlink_kwargs=None, log_hydrographs=False, subcycle=False):
     """Build a ready :class:`~anuga_drainage.Coupler` from a SWMM ``.inp``.
 
     Parameters
@@ -128,6 +128,10 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         ``coupling.coupler.logger`` and dump CSVs with ``logger.write_csv(dir)``.
     internal_links, pit_area, superlink_kwargs : pipedream-only (discretisation,
         internal-junction storage, extra ``SuperLink`` kwargs).
+    subcycle : pipedream-only. Re-evaluate the surface <-> junction exchange at
+        every pipedream sub-step (``pipedream_max_step``) instead of once per
+        coupling step; see :class:`~anuga_drainage.Coupler`. Use it with
+        ``time_average=0``.
     pipedream_max_step : pipedream-only cap on the solver's *internal* hydraulic
         timestep (s). The coupling ``dt`` (ANUGA yieldstep / exchange frequency)
         can stay coarse — e.g. 1 s — while each pipedream step is subdivided into
@@ -234,6 +238,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     coupler = Coupler(inlets=inlets, beds=beds, weir_lengths=hyd_weirs,
                       manhole_areas=hyd_areas, backend=be,
                       time_average=time_average, clamp=clamp, cw=cw, co=co,
+                      subcycle=subcycle,
                       logger=logger)
     return Coupling(coupler=coupler, inlets=dict(zip(jnames, inlets)),
                     backend=be, handle=handle, inp=inp, domain=domain)
