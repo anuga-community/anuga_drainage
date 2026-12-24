@@ -69,6 +69,10 @@ one end blew up. Closed conduits (`CIRCULAR`, `RECT_CLOSED`) get a Preissmann
 slot of 0.01 of their width, as force mains do; given none, pipedream uses
 0.001, and a pipe running full at one end and dry at the other blew up.
 
+`couple_from_inp` steps pipedream at `pipedream_max_step=0.01` s inside each
+coupling step. Without the false storage above, the solver needs small steps: in
+the `real_example` network, 1 s steps lost a third of the water that entered.
+
 ```{admonition} max_depth: pipedream has no flooding model
 :class: important
 SWMM *floods* above a node's `MaxDepth` (water returns to the surface — mass

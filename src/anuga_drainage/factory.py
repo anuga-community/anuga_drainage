@@ -111,7 +111,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
                     manhole_area=1.0, n_sides=6, rotation=0.0, inlet_polygons=None,
                     inlet_specs=None, library=None, blockage=0.0,
                     time_average=1.0, clamp=True, cw=0.67, co=0.67,
-                    internal_links=20, pit_area=1e-4, pipedream_max_step=None,
+                    internal_links=20, pit_area=1e-4, pipedream_max_step=0.01,
                     superlink_kwargs=None, log_hydrographs=False, flap_gates=None, subcycle=False):
     """Build a ready :class:`~anuga_drainage.Coupler` from a SWMM ``.inp``.
 
@@ -161,7 +161,8 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         timestep (s). The coupling ``dt`` (ANUGA yieldstep / exchange frequency)
         can stay coarse — e.g. 1 s — while each pipedream step is subdivided into
         ``ceil(dt/pipedream_max_step)`` sub-steps, which the semi-implicit solver
-        needs for stability. ``None`` steps once at ``dt`` (was unstable at 1 s).
+        needs for stability. Default 0.01 s. ``None`` steps once at ``dt``, which at
+        1 s loses a large part of the water without any error.
         The more ``internal_links``, the shorter each sub-conduit, so the smaller
         this must be (CFL): the default 20 links needs a finer step than the
         hand-built run_pipedream.py's 6 links @ 0.05 s.

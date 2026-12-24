@@ -171,3 +171,32 @@ def test_couple_from_inp_logs_hydrographs(inp_path, tmp_path):
     paths = c.coupler.logger.write_csv(directory=str(tmp_path))
     assert len(paths) == 2                          # one per junction (J1, J2)
     c.close()
+
+
+def test_default_settings_keep_the_water_balance(tmp_path):
+    # A pond drains through two pits to a free outfall, with every pipedream
+    # setting left at its default. On whole 1 s steps the pipe balance is far out.
+    anuga = pytest.importorskip("anuga")
+    pytest.importorskip("pipedream_solver.hydraulics")
+    from anuga_drainage import couple_from_inp
+
+    inp = tmp_path / "net.inp"
+    inp.write_text(_INP.replace("J1      0.0 ", "J1     -1.0 ").replace("J2      0.0 ", "J2     -1.2 ")
+                       .replace("O1      0.0 ", "O1     -1.5 "))
+    domain = anuga.rectangular_cross_domain(20, 10, len1=20.0, len2=10.0)
+    domain.set_store(False)
+    domain.set_quantity("elevation", 0.0)
+    domain.set_quantity("stage", 0.3)
+    Br = anuga.Reflective_boundary(domain)
+    domain.set_boundary({"left": Br, "right": Br, "top": Br, "bottom": Br})
+
+    c = couple_from_inp(domain, str(inp), backend="pipedream", manhole_area=0.5)
+    c.add_volume_balance()
+    for _ in domain.evolve(yieldstep=1.0, finaltime=30.0):
+        c.step(1.0)
+    last = c.volume_balance.records[-1]
+    c.close()
+
+    assert c.backend.outfall_volume() > 5.0
+    assert abs(last.R_anuga) < 1e-6
+    assert abs(last.R_pipe) < 0.02 * c.backend.outfall_volume()
