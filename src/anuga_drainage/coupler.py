@@ -299,6 +299,9 @@ class Coupler:
     (the SWMM junction order / pipedream superjunction order). `beds`,
     `weir_lengths` and `manhole_areas` are parallel arrays for calculate_Q.
 
+    `outflow_only` (optional, one bool per inlet) marks inlets with a flap
+    gate: water may leave the network onto the surface there, but never enter
+    it from the surface (positive Q is set to 0). Default: none.
     `subcycle` (pipedream backend only): re-evaluate the exchange flow at every
     pipedream sub-step (the backend's max_step) from the junction heads at that
     sub-step, the surface depths held for the exchange, instead of once per
@@ -313,7 +316,7 @@ class Coupler:
 
     def __init__(self, inlets, beds, weir_lengths, manhole_areas, backend,
                  time_average=0.0, clamp=False, safety_factor=1.0,
-                 cw=0.67, co=0.67, g=None, logger=None, subcycle=False):
+                 cw=0.67, co=0.67, g=None, logger=None, outflow_only=None, subcycle=False):
         self.inlets = list(inlets)
         self.beds = np.asarray(beds, dtype=float)
         self.weir_lengths = np.asarray(weir_lengths, dtype=float)
@@ -327,6 +330,13 @@ class Coupler:
         self.g = g  # gravity for calculate_Q; None -> ANUGA's value (see calculate_Q)
         self.logger = logger  # optional HydrographLogger; records each step if set
         self.Q_in = np.zeros(len(self.inlets))
+        if outflow_only is None:
+            self.outflow_only = np.zeros(len(self.inlets), dtype=bool)
+        else:
+            self.outflow_only = np.asarray(outflow_only, dtype=bool)
+            if self.outflow_only.shape != (len(self.inlets),):
+                raise ValueError(f"outflow_only needs one value per inlet ({len(self.inlets)}), "
+                                 f"got shape {self.outflow_only.shape}")
         self.subcycle = bool(subcycle)
 
     def depths(self):
@@ -344,6 +354,7 @@ class Coupler:
 
         Q = calculate_Q(heads, depths, self.beds, self.weir_lengths,
                         self.manhole_areas, cw=self.cw, co=self.co, g=self.g)
+        Q = np.where(self.outflow_only & (Q > 0.0), 0.0, Q)   # flap gate: no inflow
         Q = smooth_Q(Q, self.Q_in, dt, self.time_average)
         if self.clamp:
             Q = limit_outflow(Q, self.volumes(), dt, self.safety_factor)
@@ -372,6 +383,7 @@ class Coupler:
         def exchange(h):
             Q = calculate_Q(h, depths, self.beds, self.weir_lengths,
                             self.manhole_areas, cw=self.cw, co=self.co, g=self.g)
+            Q = np.where(self.outflow_only & (Q > 0.0), 0.0, Q)
             if self.time_average > sub_dt:
                 Q = smooth_Q(Q, state["Q"], sub_dt, self.time_average)
             if self.clamp:   # never more than the surface holds over the whole exchange

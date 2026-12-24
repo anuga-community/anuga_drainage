@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .inp import read_inp, inp_to_pipedream
+from .inp import read_inp, inp_to_pipedream, check_si_units
 from .inlet_initialization import n_sided_inlet
 from .coupler import Coupler, SwmmBackend, PipedreamBackend
 from .hydrograph import HydrographLogger
@@ -86,12 +86,33 @@ def _polygon_perimeter(p):
     return float(np.sum(np.hypot(d[:, 0], d[:, 1])))
 
 
+def pipe_end_losses_for(solver, superlinks):
+    """Put the conduit end losses (``C_uk``/``C_dk``, head loss ``K V^2/2g``, as
+    :func:`inp_to_pipedream` writes them) in the form ``solver`` reads.
+
+    pipedream's numba solver (``pipedream_solver.nsuperlink``, what
+    ``pipedream_solver.hydraulics.SuperLink`` is when numba is installed) takes
+    them as they are. Its pure-Python solver (``pipedream_solver.superlink``)
+    reads ``C`` as a discharge coefficient, loss ``V^2/(2 g C^2)``, so there
+    ``C = 1/sqrt(K)`` (a very large ``C`` for ``K = 0``).
+    """
+    if not {"C_uk", "C_dk"} <= set(superlinks.columns):
+        return superlinks
+    if getattr(solver, "__module__", "") != "pipedream_solver.superlink":
+        return superlinks
+    sl = superlinks.copy()
+    for col in ("C_uk", "C_dk"):
+        k = np.asarray(sl[col], dtype=float)
+        sl[col] = np.where(k > 0, 1.0 / np.sqrt(np.maximum(k, 1e-300)), 1e6)
+    return sl
+
+
 def couple_from_inp(domain, inp_path, backend="swmm", *,
                     manhole_area=1.0, n_sides=6, rotation=0.0, inlet_polygons=None,
                     inlet_specs=None, library=None, blockage=0.0,
                     time_average=1.0, clamp=True, cw=0.67, co=0.67,
                     internal_links=20, pit_area=1.0, pipedream_max_step=None,
-                    superlink_kwargs=None, log_hydrographs=False, subcycle=False):
+                    superlink_kwargs=None, log_hydrographs=False, flap_gates=None, subcycle=False):
     """Build a ready :class:`~anuga_drainage.Coupler` from a SWMM ``.inp``.
 
     Parameters
@@ -123,6 +144,10 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         (all) or a ``{junction_name: fraction}`` dict. Derates the spec's area and
         perimeter. Ignored for junctions without an ``inlet_specs`` entry.
     time_average, clamp, cw, co : forwarded to the ``Coupler``.
+    flap_gates : optional iterable of junction names with a flap gate (a
+        one-way outlet): the network may discharge onto the surface there, but
+        surface water never enters it, e.g. an outlet into a creek that rises
+        above it. Forwarded to the ``Coupler`` as ``outflow_only``.
     log_hydrographs : if True, attach a :class:`~anuga_drainage.HydrographLogger`
         that records a per-inlet hydrograph each step; access it via
         ``coupling.coupler.logger`` and dump CSVs with ``logger.write_csv(dir)``.
@@ -150,6 +175,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     from .inlet_catalogue import resolve_inlet_spec
 
     inp = read_inp(inp_path)
+    check_si_units(inp, inp_path)   # both backends: ANUGA is in metres
     jnames = list(inp.junctions["name"])
     if not jnames:
         raise ValueError(f"{inp_path}: no [JUNCTIONS] to couple")
@@ -159,6 +185,11 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
     unknown = set(inlet_polygons) - set(jnames)
     if unknown:
         raise ValueError(f"inlet_polygons names not in [JUNCTIONS]: {sorted(unknown)}")
+
+    flap_gates = set(flap_gates or ())
+    unknown = flap_gates - set(jnames)
+    if unknown:
+        raise ValueError(f"flap_gates names not in [JUNCTIONS]: {sorted(unknown)}")
 
     # Resolve any inlet_specs to derated InletSpecs keyed by junction name.
     inlet_specs = inlet_specs or {}
@@ -221,7 +252,8 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         handle = sim
     elif backend == "pipedream":
         from pipedream_solver.hydraulics import SuperLink
-        sj, sl = inp_to_pipedream(inp, manhole_area=float(footprint_areas[0]), pit_area=pit_area)
+        sj, sl = inp_to_pipedream(inp, manhole_area=footprint_areas, pit_area=pit_area)
+        sl = pipe_end_losses_for(SuperLink, sl)
         superlink = SuperLink(sl, sj, internal_links=internal_links,
                               **(superlink_kwargs or {}))
         n_j = len(jnames)
@@ -239,6 +271,7 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
                       manhole_areas=hyd_areas, backend=be,
                       time_average=time_average, clamp=clamp, cw=cw, co=co,
                       subcycle=subcycle,
-                      logger=logger)
+                      logger=logger,
+                      outflow_only=[name in flap_gates for name in jnames])
     return Coupling(coupler=coupler, inlets=dict(zip(jnames, inlets)),
                     backend=be, handle=handle, inp=inp, domain=domain)

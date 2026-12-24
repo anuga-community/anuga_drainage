@@ -8,7 +8,7 @@ from .coupler import (
     limit_outflow,
 )
 from .volume_balance import VolumeBalance, VolumeRecord
-from .inp import read_inp, inp_to_pipedream, InpNetwork
+from .inp import read_inp, inp_to_pipedream, InpNetwork, check_si_units
 from .factory import couple_from_inp, Coupling
 from .inlet_catalogue import (
     InletSpec,

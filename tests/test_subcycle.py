@@ -36,7 +36,7 @@ J2 50 10
 SURFACE = 13.0   # a 3 m pond over everything, bed at 10 m
 
 
-def _run(tmp_path, subcycle, time_average):
+def _run(tmp_path, subcycle, time_average, flap_gates=None):
     inp = tmp_path / "net.inp"
     inp.write_text(INP)
     dom = anuga.rectangular_cross_domain(30, 10, len1=60.0, len2=20.0)
@@ -46,7 +46,8 @@ def _run(tmp_path, subcycle, time_average):
     dom.set_boundary({t: anuga.Reflective_boundary(dom) for t in dom.get_boundary_tags()})
     cp = couple_from_inp(dom, str(inp), backend="pipedream", manhole_area=0.81,
                          n_sides=4, internal_links=4, pipedream_max_step=0.01,
-                         pit_area=1e-4, time_average=time_average, subcycle=subcycle)
+                         pit_area=1e-4, time_average=time_average, subcycle=subcycle,
+                         flap_gates=flap_gates)
     # A full pipe's head comes from its Preissmann slot; pipedream's default (0.001 of
     # the width) is so narrow that a filling pipe rings to 16-31 m even with the
     # exchange sub-cycled. 0.01, anuga_drainage's own value for force mains, is what
@@ -78,6 +79,15 @@ def test_subcycled_volume_accounting(tmp_path):
     # what the surface gave up is what the backend counts as injected
     _, taken, cp = _run(tmp_path, subcycle=True, time_average=0.0)
     assert np.isclose(cp.backend.coupling_inflow_volume(), taken * 1.0)
+
+
+def test_flap_gate_holds_when_subcycled(tmp_path):
+    # J2 is gated under a 3 m pond: nothing may enter there, at any sub-step,
+    # while J1 still fills the pipe.
+    _, taken, cp = _run(tmp_path, subcycle=True, time_average=0.0, flap_gates=["J2"])
+    at_J1, at_J2 = cp.backend.coupling_inflow_volumes()
+    assert at_J1 > 0.5
+    assert at_J2 <= 0.0
 
 
 def test_default_is_unchanged(tmp_path):
