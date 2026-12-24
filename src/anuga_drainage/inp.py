@@ -10,6 +10,7 @@ either the SWMM or the pipedream coupling backend (and both then model the
 Pure parsing/mapping — no ANUGA or pyswmm needed, so it is unit-testable
 standalone, like ``read_inp_coordinates``.
 """
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -23,6 +24,7 @@ _SECTION_COLUMNS = {
     "CONDUITS":    ["name", "from_node", "to_node", "length", "roughness",
                     "in_offset", "out_offset", "init_flow", "max_flow"],
     "XSECTIONS":   ["link", "shape", "geom1", "geom2", "geom3", "geom4", "barrels", "culvert"],
+    "LOSSES":      ["link", "kentry", "kexit", "kavg", "flap_gate", "seepage"],
     "COORDINATES": ["node", "x", "y"],
 }
 _NUMERIC = {
@@ -30,6 +32,7 @@ _NUMERIC = {
     "OUTFALLS":    ["elevation"],
     "CONDUITS":    ["length", "roughness", "in_offset", "out_offset", "init_flow", "max_flow"],
     "XSECTIONS":   ["geom1", "geom2", "geom3", "geom4", "barrels"],
+    "LOSSES":      ["kentry", "kexit", "kavg", "seepage"],
     "COORDINATES": ["x", "y"],
 }
 
@@ -94,6 +97,8 @@ class InpNetwork:
     conduits: pd.DataFrame
     xsections: pd.DataFrame
     coordinates: pd.DataFrame
+    losses: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(
+        columns=_SECTION_COLUMNS["LOSSES"]))
     options: dict = field(default_factory=dict)   # [OPTIONS] key -> value (keys upper-case)
 
     @property
@@ -157,7 +162,7 @@ def read_inp(inp_path):
         attr: _section_df(sec.get(name, []), _SECTION_COLUMNS[name], _NUMERIC[name])
         for attr, name in [("junctions", "JUNCTIONS"), ("outfalls", "OUTFALLS"),
                            ("conduits", "CONDUITS"), ("xsections", "XSECTIONS"),
-                           ("coordinates", "COORDINATES")]
+                           ("losses", "LOSSES"), ("coordinates", "COORDINATES")]
     }, options=options)
 
 
@@ -201,6 +206,18 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
 
     Outfalls become **boundary** superjunctions (``bc=True``). ``internal_links``
     is a ``SuperLink()`` constructor kwarg (not a column), so pass it there.
+
+    ``[LOSSES]``: each conduit's entry and exit loss coefficients (head loss
+    ``K V^2/2g`` at that end) become the superlink columns ``C_uk`` / ``C_dk``,
+    and a conduit with no ``[LOSSES]`` row gets 0, as in SWMM. Without these
+    columns pipedream uses its own default, 2.23 (``1/0.67^2``), which its numba
+    solver (``nsuperlink``, the one ``pipedream_solver.hydraulics`` provides when
+    numba is installed) applies as a loss of 2.23 velocity heads at BOTH ends of
+    every conduit. The values here are in that solver's form; pipedream's
+    pure-Python ``superlink`` reads ``C`` as a discharge coefficient instead
+    (loss ``V^2/(2 g C^2)``), and :func:`couple_from_inp` converts them for it.
+    SWMM's average loss along the conduit (``Kavg``) and flap gates have no
+    pipedream equivalent: they are ignored with a warning naming the conduits.
     """
     check_si_units(inp)
     nj = len(inp.junctions)
@@ -244,6 +261,22 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
     })
 
     xs = inp.xsections.set_index("link") if len(inp.xsections) else None
+    losses = getattr(inp, "losses", None)
+    ls = (losses.drop_duplicates("link", keep="last").set_index("link")
+          if losses is not None and len(losses) else None)
+    if ls is not None:
+        kavg = [str(k) for k in ls.index if _f(ls.loc[k, "kavg"]) != 0.0]
+        flap = [str(k) for k in ls.index if str(ls.loc[k, "flap_gate"]).upper() == "YES"]
+        if kavg:
+            warnings.warn(f"[LOSSES] Kavg (a loss along the conduit) has no pipedream "
+                          f"equivalent and is ignored for: {', '.join(kavg)}", stacklevel=2)
+        if flap:
+            warnings.warn(f"[LOSSES] flap gates have no pipedream equivalent and are "
+                          f"ignored for: {', '.join(flap)}", stacklevel=2)
+
+    def k_end(link, col):
+        return _f(ls.loc[link, col]) if ls is not None and link in ls.index else 0.0
+
     rows = []
     for _, c in inp.conduits.iterrows():
         link = c["name"]
@@ -288,6 +321,7 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
                 "g1": g1, "g2": g2, "g3": g3, "g4": g4,
                 "Q_0": _f(c["init_flow"]) / barrels, "h_0": h_0,
                 "ctrl": False, "A_s": float(pit_area), "A_c": 0.0, "C": 0.0,
+                "C_uk": k_end(link, "kentry"), "C_dk": k_end(link, "kexit"),
             })
     superlinks = pd.DataFrame(rows)
     return superjunctions, superlinks
