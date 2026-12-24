@@ -3,7 +3,7 @@
 
 [OPTIONS]
 ;;Option             Value
-FLOW_UNITS           CFS
+FLOW_UNITS           CMS
 INFILTRATION         GREEN_AMPT
 FLOW_ROUTING         DYNWAVE
 LINK_OFFSETS         DEPTH
