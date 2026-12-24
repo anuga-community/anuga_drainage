@@ -217,6 +217,35 @@ class PipedreamBackend:
                        - sum(float(s.Q_uk[k]) for k in self._outfall_uk))
                 self._outfall_vol += out * sub_dt
 
+    def step_subcycled(self, exchange, dt):
+        """Advance dt with the exchange flow re-evaluated at every sub-step.
+
+        `exchange(heads)` returns the flow into each coupled junction for the
+        junction heads at the start of a sub-step. Returns the time-averaged flow
+        over dt, which is what the surface gives up. Without max_step there is
+        one sub-step, the same as step().
+        """
+        nsub = 1 if not self.max_step else max(1, int(np.ceil(dt / self.max_step)))
+        sub_dt = dt / nsub
+        s = self.superlink
+        full = np.zeros(len(s.H_j))
+        total = 0.0
+        for _ in range(nsub):
+            q = np.asarray(exchange(s.H_j[self.coupled]), dtype=float)
+            full[self.coupled] = q
+            if self.H_bc is None:
+                s.step(Q_in=full, dt=sub_dt)
+            else:
+                s.step(Q_in=full, H_bc=self.H_bc, dt=sub_dt)
+            if self._outfall_dk or self._outfall_uk:
+                out = (sum(float(s.Q_dk[k]) for k in self._outfall_dk)
+                       - sum(float(s.Q_uk[k]) for k in self._outfall_uk))
+                self._outfall_vol += out * sub_dt
+            total = total + q * sub_dt
+        q_avg = total / dt
+        self._injected = q_avg * dt if self._injected is None else self._injected + q_avg * dt
+        return q_avg
+
     def anuga_flux(self, Q_in, dt):
         return -np.asarray(Q_in)
 
@@ -269,11 +298,25 @@ class Coupler:
     `inlets` are ANUGA Inlet_operators, ordered to match the backend's heads
     (the SWMM junction order / pipedream superjunction order). `beds`,
     `weir_lengths` and `manhole_areas` are parallel arrays for calculate_Q.
+
+    `outflow_only` (optional, one bool per inlet) marks inlets with a flap
+    gate: water may leave the network onto the surface there, but never enter
+    it from the surface (positive Q is set to 0). Default: none.
+    `subcycle` (pipedream backend only): re-evaluate the exchange flow at every
+    pipedream sub-step (the backend's max_step) from the junction heads at that
+    sub-step, the surface depths held for the exchange, instead of once per
+    exchange. Held for a whole exchange, the flow into an empty pit under deep
+    water stays at its full orifice value after the pit has filled, so the pit
+    overshoots far above the surface while its pipes fill. Re-evaluated, the
+    orifice/weir flow falls to zero as the pit head reaches the water above it,
+    and a steady state is unchanged. time_average is applied per sub-step;
+    0 (no smoothing) is recommended with it, since smoothing holds the inflow on
+    after the pit is full. Default False: the exchange as before.
     """
 
     def __init__(self, inlets, beds, weir_lengths, manhole_areas, backend,
                  time_average=0.0, clamp=False, safety_factor=1.0,
-                 cw=0.67, co=0.67, g=None, logger=None):
+                 cw=0.67, co=0.67, g=None, logger=None, outflow_only=None, subcycle=False):
         self.inlets = list(inlets)
         self.beds = np.asarray(beds, dtype=float)
         self.weir_lengths = np.asarray(weir_lengths, dtype=float)
@@ -287,6 +330,14 @@ class Coupler:
         self.g = g  # gravity for calculate_Q; None -> ANUGA's value (see calculate_Q)
         self.logger = logger  # optional HydrographLogger; records each step if set
         self.Q_in = np.zeros(len(self.inlets))
+        if outflow_only is None:
+            self.outflow_only = np.zeros(len(self.inlets), dtype=bool)
+        else:
+            self.outflow_only = np.asarray(outflow_only, dtype=bool)
+            if self.outflow_only.shape != (len(self.inlets),):
+                raise ValueError(f"outflow_only needs one value per inlet ({len(self.inlets)}), "
+                                 f"got shape {self.outflow_only.shape}")
+        self.subcycle = bool(subcycle)
 
     def depths(self):
         return np.array([op.inlet.get_average_depth() for op in self.inlets])
@@ -298,9 +349,12 @@ class Coupler:
         """Advance the coupling by dt and return the (Q_in, anuga_flux) used."""
         depths = self.depths()
         heads = self.backend.get_heads()
+        if self.subcycle:
+            return self._step_subcycled(dt, depths, heads)
 
         Q = calculate_Q(heads, depths, self.beds, self.weir_lengths,
                         self.manhole_areas, cw=self.cw, co=self.co, g=self.g)
+        Q = np.where(self.outflow_only & (Q > 0.0), 0.0, Q)   # flap gate: no inflow
         Q = smooth_Q(Q, self.Q_in, dt, self.time_average)
         if self.clamp:
             Q = limit_outflow(Q, self.volumes(), dt, self.safety_factor)
@@ -315,6 +369,35 @@ class Coupler:
         if self.logger is not None:
             self._log_step(dt, depths, heads, Q)
 
+        return CouplingStep(Q_in=Q, anuga_flux=flux)
+
+    def _step_subcycled(self, dt, depths, heads):
+        if not hasattr(self.backend, "step_subcycled"):
+            raise ValueError("subcycle needs a backend with step_subcycled (pipedream)")
+        volumes = self.volumes() if self.clamp else None
+        state = {"Q": self.Q_in}
+        nsub = (1 if not getattr(self.backend, "max_step", None)
+                else max(1, int(np.ceil(dt / self.backend.max_step))))
+        sub_dt = dt / nsub
+
+        def exchange(h):
+            Q = calculate_Q(h, depths, self.beds, self.weir_lengths,
+                            self.manhole_areas, cw=self.cw, co=self.co, g=self.g)
+            Q = np.where(self.outflow_only & (Q > 0.0), 0.0, Q)
+            if self.time_average > sub_dt:
+                Q = smooth_Q(Q, state["Q"], sub_dt, self.time_average)
+            if self.clamp:   # never more than the surface holds over the whole exchange
+                Q = limit_outflow(Q, volumes, dt, self.safety_factor)
+            state["Q"] = Q
+            return Q
+
+        Q = self.backend.step_subcycled(exchange, dt)
+        self.Q_in = state["Q"]
+        flux = self.backend.anuga_flux(Q, dt)
+        for op, f in zip(self.inlets, flux):
+            op.set_Q(f)
+        if self.logger is not None:
+            self._log_step(dt, depths, heads, Q)
         return CouplingStep(Q_in=Q, anuga_flux=flux)
 
     def _log_step(self, dt, depths, heads, Q):

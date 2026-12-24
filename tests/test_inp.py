@@ -124,3 +124,101 @@ def test_conduit_without_xsection_raises(inp_path):
     inp.xsections = inp.xsections.iloc[0:0]                # drop all xsections
     with pytest.raises(ValueError, match="no \\[XSECTIONS\\] entry"):
         inp_to_pipedream(inp)
+
+
+# --- [OPTIONS]: link offsets, units; per-junction storage; barrels -----------
+
+def _with(text, old, new):
+    assert old in text
+    return text.replace(old, new)
+
+
+def _write(tmp_path, text, name="opt.inp"):
+    p = tmp_path / name
+    p.write_text(text)
+    return str(p)
+
+
+def test_options_parsed(tmp_path):
+    p = _write(tmp_path, "[OPTIONS]\nFLOW_UNITS  cms\nLINK_OFFSETS  elevation\n" + _INP)
+    inp = read_inp(p)
+    assert inp.flow_units == "CMS"
+    assert inp.link_offsets == "ELEVATION"
+    assert read_inp(_write(tmp_path, _INP, "plain.inp")).link_offsets == "DEPTH"   # SWMM default
+
+
+def test_elevation_offsets_become_heights_above_invert(tmp_path):
+    # J1 invert 10, J2 invert 9, O1 invert 8. As ELEVATION offsets: C1 leaves J1 at
+    # 10.2 and enters J2 at 9.1; C2 leaves J2 at its invert ('*') and enters O1 at
+    # 7.5, below O1's invert, so at the invert.
+    text = _with(_INP, "C1       J1     J2    20.0   0.013   0       0 ",
+                       "C1       J1     J2    20.0   0.013   10.2    9.1 ")
+    text = _with(text, "C2       J2     O1    10.0   0.013   0       0 ",
+                       "C2       J2     O1    10.0   0.013   *       7.5 ")
+    _, sl = inp_to_pipedream(read_inp(_write(tmp_path, "[OPTIONS]\nLINK_OFFSETS ELEVATION\n" + text)))
+    np.testing.assert_allclose(sl["in_offset"], [0.2, 0.0])
+    np.testing.assert_allclose(sl["out_offset"], [0.1, 0.0])
+
+
+def test_elevation_offset_of_zero_is_a_real_level(tmp_path):
+    # with inverts below 0 m, an ELEVATION offset of 0.0 is ABOVE the invert
+    text = _INP.replace("J1       10.0", "J1       -3.0").replace("J2        9.0", "J2       -4.0")
+    text = text.replace("O1        8.0", "O1       -5.0")
+    _, sl = inp_to_pipedream(read_inp(_write(tmp_path, "[OPTIONS]\nLINK_OFFSETS ELEVATION\n" + text)))
+    np.testing.assert_allclose(sl["in_offset"], [3.0, 4.0])
+    np.testing.assert_allclose(sl["out_offset"], [4.0, 5.0])
+
+
+def test_depth_offsets_unchanged(tmp_path):
+    text = _with(_INP, "C1       J1     J2    20.0   0.013   0       0 ",
+                       "C1       J1     J2    20.0   0.013   0.2     0.1 ")
+    _, sl = inp_to_pipedream(read_inp(_write(tmp_path, "[OPTIONS]\nLINK_OFFSETS DEPTH\n" + text)))
+    np.testing.assert_allclose(sl["in_offset"], [0.2, 0.0])
+    np.testing.assert_allclose(sl["out_offset"], [0.1, 0.0])
+
+
+@pytest.mark.parametrize("units", ["CFS", "GPM", "MGD"])
+def test_us_units_refused(tmp_path, units):
+    inp = read_inp(_write(tmp_path, f"[OPTIONS]\nFLOW_UNITS {units}\n" + _INP))
+    with pytest.raises(ValueError, match="feet"):
+        inp_to_pipedream(inp)
+
+
+@pytest.mark.parametrize("units", ["CMS", "LPS", "MLD"])
+def test_si_units_accepted(tmp_path, units):
+    inp_to_pipedream(read_inp(_write(tmp_path, f"[OPTIONS]\nFLOW_UNITS {units}\n" + _INP)))
+
+
+def test_per_junction_storage_area(inp_path):
+    sj, _ = inp_to_pipedream(read_inp(inp_path), manhole_area=[1.0, 3.0])
+    np.testing.assert_allclose(sj["c"], [1.0, 3.0, 2.0])   # outfall takes the mean
+    with pytest.raises(ValueError, match="2 junctions"):
+        inp_to_pipedream(read_inp(inp_path), manhole_area=[1.0, 2.0, 3.0])
+
+
+def _barrels(tmp_path, n):
+    return _with(_INP, "C1       CIRCULAR    0.5     0       0       0       1",
+                       f"C1       CIRCULAR    0.5     0       0       0       {n}")
+
+
+def test_multiple_barrels_become_parallel_superlinks(tmp_path):
+    text = _with(_barrels(tmp_path, 3), "C1       J1     J2    20.0   0.013   0       0        0          0",
+                                        "C1       J1     J2    20.0   0.013   0       0        0.9        0")
+    _, sl = inp_to_pipedream(read_inp(_write(tmp_path, text)))
+    assert list(sl["name"]) == ["C1#1", "C1#2", "C1#3", "C2"]
+    assert list(sl["id"]) == [0, 1, 2, 3]
+    c1 = sl[sl["name"].str.startswith("C1#")]
+    assert (c1["sj_0"] == 0).all() and (c1["sj_1"] == 1).all()       # all J1 -> J2
+    np.testing.assert_allclose(c1["g1"], 0.5)                          # each a full 0.5 m pipe
+    np.testing.assert_allclose(c1["Q_0"], 0.3)                          # InitFlow 0.9 shared out
+
+
+def test_one_barrel_keeps_its_name(tmp_path):
+    _, sl = inp_to_pipedream(read_inp(_write(tmp_path, _barrels(tmp_path, 1))))
+    assert list(sl["name"]) == ["C1", "C2"]
+
+
+@pytest.mark.parametrize("n", ["1.5", "-2"])
+def test_bad_barrel_count_refused(tmp_path, n):
+    with pytest.raises(ValueError, match="Barrels must be a whole number"):
+        inp_to_pipedream(read_inp(_write(tmp_path, _barrels(tmp_path, n))))
