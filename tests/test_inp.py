@@ -82,7 +82,8 @@ def test_inp_to_pipedream_superlinks(inp_path):
 
 def test_shape_geometry_conversions():
     # direct (height/width) shapes
-    assert _shape_geometry("CIRCULAR", 0.5, 0, 0, 0) == (0.5, 0.0, 0.0, 0.0)
+    assert _shape_geometry("CIRCULAR", 0.5, 0, 0, 0) == (0.5, 0.01, 0.0, 0.0)          # Preissmann slot
+    assert _shape_geometry("RECT_CLOSED", 1.0, 2.0, 0, 0) == (1.0, 2.0, 0.01, 0.0)      # slot in g3
     assert _shape_geometry("RECT_OPEN", 1.0, 2.0, 0, 0) == (1.0, 2.0, 0.0, 0.0)
     assert _shape_geometry("HORIZ_ELLIPSE", 1.2, 1.8, 0, 0) == (1.2, 1.8, 0.0, 0.0)
     # triangular: SWMM top width 4 at height 2 -> pipedream slope m = 4/(2*2) = 1

@@ -61,6 +61,21 @@ A few pipedream-only quantities default (and are overridable): `manhole_area`
 (superjunction storage), `pit_area` (internal-junction storage), and
 `internal_links` (a `SuperLink()` kwarg).
 
+`pit_area` defaults to 1e-4 m². pipedream adds it as water surface at **every**
+internal point of every conduit, full or not, so it is storage the network
+does not have: at 1 m² a drowned 375 mm pipe stored several times its real
+volume, held back ~40% of the water from an outfall, and an empty pipe fed at
+one end blew up. Closed conduits (`CIRCULAR`, `RECT_CLOSED`) get a Preissmann
+slot of 0.01 of their width, as force mains do; given none, pipedream uses
+0.001, and a pipe running full at one end and dry at the other blew up.
+
+`couple_from_inp` steps pipedream at `pipedream_max_step=0.01` s inside each
+coupling step. Without the false storage above, the solver needs small steps: in
+the `real_example` network, 1 s steps lost a third of the water that entered.
+It also uses pipedream's `nnls` method, because pipedream's default (`b`) blows
+up at small steps when a conduit is divided into many `internal_links`. Pass
+`superlink_kwargs={"method": "b"}` to get the default back.
+
 ```{admonition} max_depth: pipedream has no flooding model
 :class: important
 SWMM *floods* above a node's `MaxDepth` (water returns to the surface — mass

@@ -62,8 +62,12 @@ def test_pipedream_backend_tracks_outfall_volume(inp_path):
     sj, sl = inp_to_pipedream(inp)
     s = SuperLink(sl, sj, internal_links=4)
     njunc, noutfall = len(inp.junctions), len(inp.outfalls)
+    # Sub-stepped at 0.01 s, as couple_from_inp's pipedream_max_step does in a
+    # coupled run. Whole 1 s steps closed this budget only while pit_area was
+    # 1 m2, whose extra storage at every internal point cushioned them (and held
+    # back ~40% of the water from the outfall); see test_closed_conduits.py.
     be = PipedreamBackend(s, coupled_indices=range(njunc), H_bc=s._z_inv_j.copy(),
-                          outfall_indices=range(njunc, njunc + noutfall))
+                          outfall_indices=range(njunc, njunc + noutfall), max_step=0.01)
     v0 = be.pipe_volume()
     injected = 0.0
     for _ in range(60):
@@ -167,3 +171,34 @@ def test_couple_from_inp_logs_hydrographs(inp_path, tmp_path):
     paths = c.coupler.logger.write_csv(directory=str(tmp_path))
     assert len(paths) == 2                          # one per junction (J1, J2)
     c.close()
+
+
+@pytest.mark.parametrize("depth", [0.1, 0.3, 0.5])
+def test_default_settings_keep_the_water_balance(tmp_path, depth):
+    # A pond drains through two pits to a free outfall, with every pipedream
+    # setting left at its default. On whole 1 s steps the pipe balance is far
+    # out, and with pipedream's own default solver most depths blow up.
+    anuga = pytest.importorskip("anuga")
+    pytest.importorskip("pipedream_solver.hydraulics")
+    from anuga_drainage import couple_from_inp
+
+    inp = tmp_path / "net.inp"
+    inp.write_text(_INP.replace("J1      0.0 ", "J1     -1.0 ").replace("J2      0.0 ", "J2     -1.2 ")
+                       .replace("O1      0.0 ", "O1     -1.5 "))
+    domain = anuga.rectangular_cross_domain(20, 10, len1=20.0, len2=10.0)
+    domain.set_store(False)
+    domain.set_quantity("elevation", 0.0)
+    domain.set_quantity("stage", depth)
+    Br = anuga.Reflective_boundary(domain)
+    domain.set_boundary({"left": Br, "right": Br, "top": Br, "bottom": Br})
+
+    c = couple_from_inp(domain, str(inp), backend="pipedream", manhole_area=0.5)
+    c.add_volume_balance()
+    for _ in domain.evolve(yieldstep=1.0, finaltime=30.0):
+        c.step(1.0)
+    last = c.volume_balance.records[-1]
+    c.close()
+
+    assert c.backend.outfall_volume() > 1.0
+    assert abs(last.R_anuga) < 1e-6
+    assert abs(last.R_pipe) < 0.05 * c.backend.outfall_volume()

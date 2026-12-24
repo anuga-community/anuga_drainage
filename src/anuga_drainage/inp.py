@@ -61,6 +61,10 @@ US_FLOW_UNITS = ("CFS", "GPM", "MGD")
 # Default Preissmann-slot width (ratio of diameter) for force mains — pipedream's
 # force_main g2, which has no SWMM geometry counterpart (SWMM Geom2 is roughness).
 _FORCE_MAIN_SLOT = 0.01
+# The same slot for every closed conduit (CIRCULAR g2, RECT_CLOSED g3). Given 0,
+# pipedream uses 0.001 of the width, and a pipe running full at one end and
+# nearly dry at the other then blows up (tests/test_closed_conduits.py).
+_CLOSED_SLOT = 0.01
 
 
 def _shape_geometry(swmm_shape, g1, g2, g3, g4):
@@ -72,10 +76,12 @@ def _shape_geometry(swmm_shape, g1, g2, g3, g4):
     not SWMM's roughness. Returns ``(g1, g2, g3, g4)`` for pipedream.
     """
     if swmm_shape == "CIRCULAR":
-        return g1, 0.0, 0.0, 0.0                       # diameter
+        return g1, _CLOSED_SLOT, 0.0, 0.0              # diameter; Preissmann slot
     if swmm_shape == "FORCE_MAIN":
         return g1, _FORCE_MAIN_SLOT, 0.0, 0.0          # diameter; SWMM Geom2 (roughness) dropped
-    if swmm_shape in ("RECT_CLOSED", "RECT_OPEN", "PARABOLIC",
+    if swmm_shape == "RECT_CLOSED":
+        return g1, g2, _CLOSED_SLOT, 0.0               # height, width; Preissmann slot
+    if swmm_shape in ("RECT_OPEN", "PARABOLIC",
                       "HORIZ_ELLIPSE", "VERT_ELLIPSE", "ELLIPTICAL"):
         return g1, g2, 0.0, 0.0                        # height, width (direct)
     if swmm_shape == "TRIANGULAR":
@@ -170,7 +176,7 @@ def _f(x, default=0.0):
     return default if x is None or (isinstance(x, float) and np.isnan(x)) else float(x)
 
 
-def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
+def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1e-4, h_0=1e-5,
                      cap_max_depth=False):
     """Build pipedream ``(superjunctions, superlinks)`` DataFrames from a ``.inp``.
 
@@ -180,7 +186,11 @@ def inp_to_pipedream(inp, manhole_area=1.0, pit_area=1.0, h_0=1e-5,
     - ``manhole_area`` — superjunction functional-storage surface area (curve ``c``):
       a scalar, or one value per ``[JUNCTIONS]`` row (outfalls, which are held at a
       fixed head, then take the mean);
-    - ``pit_area``     — superlink internal-junction storage area ``A_s``;
+    - ``pit_area``     — superlink internal-junction storage area ``A_s``. pipedream
+      adds it as water surface at EVERY internal point of every conduit, full
+      or not, so it is storage the network does not have; keep it tiny (a
+      1 m2 value gave a drowned 375 mm pipe several times its real storage and
+      made an empty pipe fed at one end blow up);
     - ``h_0``          — initial depth where the ``.inp`` gives none.
 
     ``cap_max_depth`` (default ``False``) controls the superjunction ``max_depth``.
