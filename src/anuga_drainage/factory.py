@@ -152,7 +152,10 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         that records a per-inlet hydrograph each step; access it via
         ``coupling.coupler.logger`` and dump CSVs with ``logger.write_csv(dir)``.
     internal_links, pit_area, superlink_kwargs : pipedream-only (discretisation,
-        internal-junction storage, extra ``SuperLink`` kwargs).
+        internal-junction storage, extra ``SuperLink`` kwargs). Unless
+        ``superlink_kwargs`` gives a ``method``, pipedream solves each conduit's
+        internal depths with ``"nnls"``: its own default, ``"b"``, blows up at
+        small steps when there are many ``internal_links``.
     subcycle : pipedream-only. Re-evaluate the surface <-> junction exchange at
         every pipedream sub-step (``pipedream_max_step``) instead of once per
         coupling step; see :class:`~anuga_drainage.Coupler`. Use it with
@@ -255,8 +258,10 @@ def couple_from_inp(domain, inp_path, backend="swmm", *,
         from pipedream_solver.hydraulics import SuperLink
         sj, sl = inp_to_pipedream(inp, manhole_area=footprint_areas, pit_area=pit_area)
         sl = pipe_end_losses_for(SuperLink, sl)
+        # pipedream's own default solver for the internal depths ('b') blows up
+        # at the small steps the network needs; 'nnls' keeps them >= 0.
         superlink = SuperLink(sl, sj, internal_links=internal_links,
-                              **(superlink_kwargs or {}))
+                              **{"method": "nnls", **(superlink_kwargs or {})})
         n_j = len(jnames)
         coupled = list(range(n_j))                          # junctions are listed first
         outfalls = list(range(n_j, n_j + len(inp.outfalls)))  # outfalls follow them

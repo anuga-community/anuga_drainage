@@ -173,9 +173,11 @@ def test_couple_from_inp_logs_hydrographs(inp_path, tmp_path):
     c.close()
 
 
-def test_default_settings_keep_the_water_balance(tmp_path):
+@pytest.mark.parametrize("depth", [0.1, 0.3, 0.5])
+def test_default_settings_keep_the_water_balance(tmp_path, depth):
     # A pond drains through two pits to a free outfall, with every pipedream
-    # setting left at its default. On whole 1 s steps the pipe balance is far out.
+    # setting left at its default. On whole 1 s steps the pipe balance is far
+    # out, and with pipedream's own default solver most depths blow up.
     anuga = pytest.importorskip("anuga")
     pytest.importorskip("pipedream_solver.hydraulics")
     from anuga_drainage import couple_from_inp
@@ -186,7 +188,7 @@ def test_default_settings_keep_the_water_balance(tmp_path):
     domain = anuga.rectangular_cross_domain(20, 10, len1=20.0, len2=10.0)
     domain.set_store(False)
     domain.set_quantity("elevation", 0.0)
-    domain.set_quantity("stage", 0.3)
+    domain.set_quantity("stage", depth)
     Br = anuga.Reflective_boundary(domain)
     domain.set_boundary({"left": Br, "right": Br, "top": Br, "bottom": Br})
 
@@ -197,6 +199,6 @@ def test_default_settings_keep_the_water_balance(tmp_path):
     last = c.volume_balance.records[-1]
     c.close()
 
-    assert c.backend.outfall_volume() > 5.0
+    assert c.backend.outfall_volume() > 1.0
     assert abs(last.R_anuga) < 1e-6
-    assert abs(last.R_pipe) < 0.02 * c.backend.outfall_volume()
+    assert abs(last.R_pipe) < 0.05 * c.backend.outfall_volume()

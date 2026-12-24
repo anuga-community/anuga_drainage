@@ -72,6 +72,9 @@ slot of 0.01 of their width, as force mains do; given none, pipedream uses
 `couple_from_inp` steps pipedream at `pipedream_max_step=0.01` s inside each
 coupling step. Without the false storage above, the solver needs small steps: in
 the `real_example` network, 1 s steps lost a third of the water that entered.
+It also uses pipedream's `nnls` method, because pipedream's default (`b`) blows
+up at small steps when a conduit is divided into many `internal_links`. Pass
+`superlink_kwargs={"method": "b"}` to get the default back.
 
 ```{admonition} max_depth: pipedream has no flooding model
 :class: important
